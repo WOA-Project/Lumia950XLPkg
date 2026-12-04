@@ -1,0 +1,7 @@
+#if SILICON_PLATFORM == 8992
+#include "8992/src/PPTT.aslc"
+#elif SILICON_PLATFORM == 8994
+#include "8994/src/PPTT.aslc"
+#else
+#error Unsupported PPTT silicon platform
+#endif

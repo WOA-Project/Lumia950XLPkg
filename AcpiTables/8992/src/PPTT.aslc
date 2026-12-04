@@ -1,3 +1,7 @@
+#if SILICON_PLATFORM != 8992
+#error Build the MSM8992 PPTT with SILICON_PLATFORM=8992
+#endif
+
 #include <Library/AcpiLib.h>
 #include <IndustryStandard/Acpi.h>
 #include <Include/Platform.h>
@@ -27,245 +31,133 @@ typedef struct {
   UINT32                                        L1DResPtr;
 } MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC;
 
+typedef struct {
+  MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC       Processor;
+  EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE             InstructionCache;
+  EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE             DataCache;
+} MSM8992_PPTT_CORE;
+
 typedef struct _EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE {
     EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_HEADER Header;
     EFI_ACPI_6_2_PPTT_STRUCTURE_ID Id;
     MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC_PACKAGE Package;
+    MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC_PACKAGE CortexA53Cluster;
+    MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC_PACKAGE CortexA57Cluster;
     EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE CortexA53L2Cache;
-    EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE CortexA53L1CCache;
-    EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE CortexA53L1DCache;
     EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE CortexA57L2Cache;
-    EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE CortexA57L1CCache;
-    EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE CortexA57L1DCache;
-    MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC Processor0;
-    MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC Processor1;
-    MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC Processor2;
-    MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC Processor3;
-    MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC Processor4;
-    MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC Processor5;
+    MSM8992_PPTT_CORE CortexA53Cores[4];
+    MSM8992_PPTT_CORE CortexA57Cores[2];
 } EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE, *PEFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE;
 
-#define LOC_ID_TABLE_START sizeof (EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_HEADER)
-#define LOC_PACKAGE_START sizeof (EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_HEADER) \
-        + sizeof (EFI_ACPI_6_2_PPTT_STRUCTURE_ID)
+#define PPTT_OFFSET(Field) OFFSET_OF(EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE, Field)
 
-#define LOC_CA53_L2_TABLE_START sizeof (EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_HEADER) \
-        + sizeof (EFI_ACPI_6_2_PPTT_STRUCTURE_ID) \
-        + sizeof (MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC_PACKAGE)
-#define LOC_CA57_L2_TABLE_START sizeof (EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_HEADER) \
-        + sizeof (EFI_ACPI_6_2_PPTT_STRUCTURE_ID) \
-        + sizeof (MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC_PACKAGE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE)
+// Cache geometry remains unspecified until verified on MSM8992.
+#define PPTT_CACHE(Next, Type) \
+    { \
+        EFI_ACPI_6_2_PPTT_TYPE_CACHE, \
+        sizeof (EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE), \
+        { 0, 0, }, \
+        { 0, 0, 0, 0, 1, 0, 0, 0, }, \
+        Next, \
+        0, \
+        0, \
+        0, \
+        { 0, Type, 0, 0, }, \
+        0, \
+    }
 
-#define LOC_CA53_L1C_TABLE_START sizeof (EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_HEADER) \
-        + sizeof (EFI_ACPI_6_2_PPTT_STRUCTURE_ID) \
-        + sizeof (MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC_PACKAGE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE)
-#define LOC_CA53_L1D_TABLE_START sizeof (EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_HEADER) \
-        + sizeof (EFI_ACPI_6_2_PPTT_STRUCTURE_ID) \
-        + sizeof (MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC_PACKAGE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE)
-
-#define LOC_CA57_L1C_TABLE_START sizeof (EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_HEADER) \
-        + sizeof (EFI_ACPI_6_2_PPTT_STRUCTURE_ID) \
-        + sizeof (MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC_PACKAGE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE)
-#define LOC_CA57_L1D_TABLE_START sizeof (EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_HEADER) \
-        + sizeof (EFI_ACPI_6_2_PPTT_STRUCTURE_ID) \
-        + sizeof (MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC_PACKAGE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE) \
-        + sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE)
+#define PPTT_CORE(Uid, Prefix, Core) \
+    { \
+        { \
+            EFI_ACPI_6_2_PPTT_TYPE_PROCESSOR, \
+            sizeof (MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC), \
+            { 0, 0, }, \
+            { 0, 1, 0, }, \
+            PPTT_OFFSET(Prefix##Cluster), \
+            Uid, \
+            2, \
+            PPTT_OFFSET(Core.InstructionCache), \
+            PPTT_OFFSET(Core.DataCache), \
+        }, \
+        PPTT_CACHE(PPTT_OFFSET(Prefix##L2Cache), \
+                   EFI_ACPI_6_2_CACHE_ATTRIBUTES_CACHE_TYPE_INSTRUCTION), \
+        PPTT_CACHE(PPTT_OFFSET(Prefix##L2Cache), \
+                   EFI_ACPI_6_2_CACHE_ATTRIBUTES_CACHE_TYPE_DATA), \
+    }
 
 #pragma pack()
 
-EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE Pptt = 
+EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE Pptt =
 {
     {
-        EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_STRUCTURE_SIGNATURE,
-        sizeof (EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE),
-        EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_REVISION,
-        0,
-        ACPI_OEM_ID,
-        ACPI_OEM_TABLE_ID,
-        ACPI_OEM_REVISION,
-        ACPI_CREATOR_ID,
-        ACPI_CREATOR_REVISION,
+        {
+            EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_STRUCTURE_SIGNATURE,
+            sizeof (EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE),
+            EFI_ACPI_6_2_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_REVISION,
+            0,
+            { ACPI_OEM_ID, },
+            ACPI_OEM_TABLE_ID,
+            0x00008992,
+            ACPI_CREATOR_ID,
+            ACPI_CREATOR_REVISION,
+        },
     },
     {
         EFI_ACPI_6_2_PPTT_TYPE_ID,
         sizeof (EFI_ACPI_6_2_PPTT_STRUCTURE_ID),
-        0, 0,
+        { 0, 0, },
+        ACPI_VENDOR_ID,
+        57,  // MSM8992 family
+        251, // MSM8992 chip
         0,
         0,
-        0,
-        0,
-        0,
-        0,
+        0, // Stepping varies between devices.
     },
     {
         EFI_ACPI_6_2_PPTT_TYPE_PROCESSOR,
         sizeof (MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC_PACKAGE),
-        0, 0,
+        { 0, 0, },
         { 1, 0, 0, }, // Physical Package
         0,
         0,
         1,
-        LOC_ID_TABLE_START,
+        PPTT_OFFSET(Id),
     },
-    /* Cortex A53 L2 */
+    /* Cortex A53 cluster */
     {
-        EFI_ACPI_6_2_PPTT_TYPE_CACHE,
-        sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE),
-        0, 0,
-        { 0, 0, 0, 0, 0, 0, 0, 0, },
+        EFI_ACPI_6_2_PPTT_TYPE_PROCESSOR,
+        sizeof (MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC_PACKAGE),
+        { 0, 0, },
+        { 0, 0, 0, },
+        PPTT_OFFSET(Package),
         0,
-        0,
-        0,
-        0,
-        0,
-        0,
+        1,
+        PPTT_OFFSET(CortexA53L2Cache),
     },
-    /* Cortex A53 L1C */
+    /* Cortex A57 cluster */
     {
-        EFI_ACPI_6_2_PPTT_TYPE_CACHE,
-        sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE),
-        0, 0,
-        { 0, 0, 0, 0, 0, 0, 0, 0, },
-        LOC_CA53_L2_TABLE_START,
+        EFI_ACPI_6_2_PPTT_TYPE_PROCESSOR,
+        sizeof (MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC_PACKAGE),
+        { 0, 0, },
+        { 0, 0, 0, },
+        PPTT_OFFSET(Package),
         0,
-        0,
-        0,
-        0,
-        0,
+        1,
+        PPTT_OFFSET(CortexA57L2Cache),
     },
-    /* Cortex A53 L1D */
-    {
-        EFI_ACPI_6_2_PPTT_TYPE_CACHE,
-        sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE),
-        0, 0,
-        { 0, 0, 0, 0, 0, 0, 0, 0, },
-        LOC_CA53_L2_TABLE_START,
-        0,
-        0,
-        0,
-        0,
-        0,
-    },
-    /* Cortex A57 L2 */
-    {
-        EFI_ACPI_6_2_PPTT_TYPE_CACHE,
-        sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE),
-        0, 0,
-        { 0, 0, 0, 0, 0, 0, 0, 0, },
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    },
-    /* Cortex A57 L1C */
-    {
-        EFI_ACPI_6_2_PPTT_TYPE_CACHE,
-        sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE),
-        0, 0,
-        { 0, 0, 0, 0, 0, 0, 0, 0, },
-        LOC_CA57_L2_TABLE_START,
-        0,
-        0,
-        0,
-        0,
-        0,
-    },
-    /* Cortex A57 L1D */
-    {
-        EFI_ACPI_6_2_PPTT_TYPE_CACHE,
-        sizeof(EFI_ACPI_6_2_PPTT_STRUCTURE_CACHE),
-        0, 0,
-        { 0, 0, 0, 0, 0, 0, 0, 0, },
-        LOC_CA57_L2_TABLE_START,
-        0,
-        0,
-        0,
-        0,
-        0,
-    },
+    PPTT_CACHE(0, EFI_ACPI_6_2_CACHE_ATTRIBUTES_CACHE_TYPE_UNIFIED),
+    PPTT_CACHE(0, EFI_ACPI_6_2_CACHE_ATTRIBUTES_CACHE_TYPE_UNIFIED),
     /* Processors 0-3, Cortex A53 */
     {
-        EFI_ACPI_6_2_PPTT_TYPE_PROCESSOR,
-        sizeof(MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC),
-        0, 0,
-        { 0, 1, 0, }, // Acpi Valid
-        LOC_PACKAGE_START,
-        0,
-        2,
-        LOC_CA53_L1C_TABLE_START,
-        LOC_CA53_L1D_TABLE_START,
-    },
-    {
-        EFI_ACPI_6_2_PPTT_TYPE_PROCESSOR,
-        sizeof(MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC),
-        0, 0,
-        { 0, 1, 0, }, // Acpi Valid
-        LOC_PACKAGE_START,
-        1,
-        2,
-        LOC_CA53_L1C_TABLE_START,
-        LOC_CA53_L1D_TABLE_START,
-    },
-    {
-        EFI_ACPI_6_2_PPTT_TYPE_PROCESSOR,
-        sizeof(MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC),
-        0, 0,
-        { 0, 1, 0, }, // Acpi Valid
-        LOC_PACKAGE_START,
-        2,
-        2,
-        LOC_CA53_L1C_TABLE_START,
-        LOC_CA53_L1D_TABLE_START,
-    },
-    {
-        EFI_ACPI_6_2_PPTT_TYPE_PROCESSOR,
-        sizeof(MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC),
-        0, 0,
-        { 0, 1, 0, }, // Acpi Valid
-        LOC_PACKAGE_START,
-        3,
-        2,
-        LOC_CA53_L1C_TABLE_START,
-        LOC_CA53_L1D_TABLE_START,
+        PPTT_CORE(0, CortexA53, CortexA53Cores[0]),
+        PPTT_CORE(1, CortexA53, CortexA53Cores[1]),
+        PPTT_CORE(2, CortexA53, CortexA53Cores[2]),
+        PPTT_CORE(3, CortexA53, CortexA53Cores[3]),
     },
     /* Processors 4-5, Cortex A57 */
     {
-        EFI_ACPI_6_2_PPTT_TYPE_PROCESSOR,
-        sizeof(MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC),
-        0, 0,
-        { 0, 1, 0, }, // Acpi Valid
-        LOC_PACKAGE_START,
-        4,
-        2,
-        LOC_CA57_L1C_TABLE_START,
-        LOC_CA57_L1D_TABLE_START,
-    },
-    {
-        EFI_ACPI_6_2_PPTT_TYPE_PROCESSOR,
-        sizeof(MSM8992_EFI_ACPI_6_2_PPTT_STRUCTURE_PROC),
-        0, 0,
-        { 0, 1, 0, }, // Acpi Valid
-        LOC_PACKAGE_START,
-        5,
-        2,
-        LOC_CA57_L1C_TABLE_START,
-        LOC_CA57_L1D_TABLE_START,
+        PPTT_CORE(4, CortexA57, CortexA57Cores[0]),
+        PPTT_CORE(5, CortexA57, CortexA57Cores[1]),
     },
 };
 
