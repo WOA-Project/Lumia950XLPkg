@@ -36,11 +36,26 @@ steps:
 - script: sudo ./Tools/CI/Bootstrapper/Stage0.sh
   displayName: 'Prepare pre-build environment, phase 0'
 
+- script: |
+    set -e
+    prefix=/opt/gcc-linaro-7.5.0-2019.12-x86_64_aarch64-elf/bin/aarch64-elf-
+    for platform in 8992 8994; do
+      python3 899XHypProcessorUpgrade/build.py --platform "$platform" --prefix "$prefix"
+      python3 899XHypProcessorUpgrade/build.py --platform "$platform" --memory-4gb --prefix "$prefix"
+    done
+  displayName: 'Build 899X HYP-Based Processor Upgrade'
+
 - script: ./Tools/CI/Bootstrapper/Stage1.sh
   displayName: 'Prepare pre-build environment, phase 1'
 
 - script: ./Tools/CI/Builder/Build.sh
   displayName: 'UEFI build'
+
+- task: PublishBuildArtifacts@1
+  displayName: 'Publish 899X HYP-Based Processor Upgrade'
+  inputs:
+    pathtoPublish: 899XHypProcessorUpgrade/Generated/
+    artifactName: 899X HYP-Based Processor Upgrade
 
 # Publish UEFI (3 targets)
 - task: PublishBuildArtifacts@1

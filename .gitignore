@@ -24,3 +24,8 @@ Library/QcomPmicRealTimeClockLib
 AcpiTables/8992/generated
 AcpiTables/8994/generated
 AcpiTables/Hapanero/generated
+
+# 899X HYP-Based Processor Upgrade build outputs
+899XHypProcessorUpgrade/Generated/
+899XHypProcessorUpgrade/__pycache__/
+899XHypProcessorUpgrade/Tests/__pycache__/

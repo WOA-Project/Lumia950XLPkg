@@ -32,6 +32,8 @@
 #include <Library/ArmHvcLib.h>
 #include <Library/ArmSmcLib.h>
 
+#include "HypProcessorUpgrade.h"
+
 VOID EFIAPI ProcessLibraryConstructorList(VOID);
 
 STATIC VOID UartInit(VOID)
@@ -83,7 +85,7 @@ VOID Main(IN VOID *StackBase, IN UINTN StackSize, IN UINT64 StartTimeStamp)
 {
 
   EFI_HOB_HANDOFF_INFO_TABLE *HobList;
-  PRELOADER_ENVIRONMENT *     PreEnv = (VOID *)PRELOADER_ENV_ADDR;
+  PRELOADER_ENVIRONMENT      *PreEnv = (VOID *)PRELOADER_ENV_ADDR;
   UINT32                      Crc32  = 0;
   EFI_STATUS                  Status;
 
@@ -105,6 +107,8 @@ VOID Main(IN VOID *StackBase, IN UINTN StackSize, IN UINT64 StartTimeStamp)
   // Initialize (fake) UART.
   UartInit();
 
+  HypProcessorUpgradeInstall();
+
   // Declare UEFI region
   MemoryBase     = FixedPcdGet32(PcdSystemMemoryBase);
   MemorySize     = FixedPcdGet32(PcdSystemMemorySize);
@@ -125,9 +129,17 @@ VOID Main(IN VOID *StackBase, IN UINTN StackSize, IN UINT64 StartTimeStamp)
 
   PrePeiSetHobList(HobList);
 
+  DEBUG(
+      (EFI_D_INFO, HYP_PROCESSOR_UPGRADE_NAME
+       ": HOB setup complete; invalidating FD cache\n"));
+
   // Invalidate cache
   InvalidateDataCacheRange(
       (VOID *)(UINTN)PcdGet64(PcdFdBaseAddress), PcdGet32(PcdFdSize));
+
+  DEBUG(
+      (EFI_D_INFO, HYP_PROCESSOR_UPGRADE_NAME
+       ": FD cache invalidated; configuring memory\n"));
 
   // Initialize MMU
   Status = MemoryPeim(UefiMemoryBase, UefiMemorySize);
@@ -136,6 +148,8 @@ VOID Main(IN VOID *StackBase, IN UINTN StackSize, IN UINT64 StartTimeStamp)
     DEBUG((EFI_D_ERROR, "Failed to configure MMU\n"));
     CpuDeadLoop();
   }
+
+  HypProcessorUpgradeReserveMemory();
 
   DEBUG((EFI_D_LOAD | EFI_D_INFO, "MMU configured from device config\n"));
 
