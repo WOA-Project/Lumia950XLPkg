@@ -5,7 +5,7 @@
 #include "Features.h"
 
 /**
-  Read a whitelisted ID register and advertise only implemented emulation.
+  Read a whitelisted ID register and apply the emulation advertisement policy.
 **/
 int HypReadId(HYP_U32 Encoding, HYP_U64 *Value)
 {
@@ -56,10 +56,12 @@ int HypReadId(HYP_U32 Encoding, HYP_U64 *Value)
 
   if (Encoding == ID_AA64ISAR0)
     *Value = (*Value & ~(ISAR0_CRC32_MASK | ISAR0_ATOMIC_MASK)) |
-             ISAR0_CRC32_SUPPORTED | ISAR0_ATOMIC_LSE;
+             ISAR0_CRC32_SUPPORTED |
+             (HYP_ADVERTISE_EMULATED ? ISAR0_ATOMIC_LSE : 0);
 
   if (Encoding == ID_AA64ISAR1)
-    *Value = (*Value & ~ISAR1_LRCPC_MASK) | ISAR1_LRCPC_SUPPORTED;
+    *Value = (*Value & ~ISAR1_LRCPC_MASK) |
+             (HYP_ADVERTISE_EMULATED ? ISAR1_LRCPC_SUPPORTED : 0);
 
   return HypOk;
 }

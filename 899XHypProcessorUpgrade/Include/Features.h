@@ -22,6 +22,12 @@
 #define ID_AA64MMFR2 ID_KEY(ID_CRM_AA64_MEMORY, 2U)
 #define ID_AA64ZFR0 ID_KEY(ID_CRM_AA64_PROCESSOR, 4U)
 
+/* Trapped LSE/RCpc is far slower than Armv8.0 code, so hide both by default and
+   let feature-detecting software use its fallbacks. Emulation is unaffected. */
+#ifndef HYP_ADVERTISE_EMULATED
+#define HYP_ADVERTISE_EMULATED 0
+#endif
+
 /* Each advertised feature occupies a four-bit architectural version field. */
 #define ID_FEATURE_MASK 0xFULL
 #define ISAR0_CRC32_SHIFT 16
@@ -41,7 +47,7 @@
     break
 
 /**
-  Read an ID register and advertise only features implemented by the payload.
+  Read an ID register, hiding emulated LSE/RCpc unless HYP_ADVERTISE_EMULATED.
 
   @param[in]  Encoding  Packed Op0/Op1/CRn/CRm/Op2 key from SYSREG_KEY.
   @param[out] Value     Guest-visible feature value, valid only on success.

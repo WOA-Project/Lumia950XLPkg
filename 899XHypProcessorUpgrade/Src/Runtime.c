@@ -15,7 +15,9 @@
 
 HYP_U8 HypStacks[HYP_CPU_COUNT][CPU_STACK_SIZE]
     __attribute__((aligned(HYP_PAGE_SIZE)));
+#if HYP_DIAGNOSTICS
 volatile HYP_CPU_LOG HypDiagnostics[HYP_CPU_COUNT];
+#endif
 
 /* Entry.S captures ESR_EL2, ELR_EL2, FAR_EL2 and SPSR_EL2, in that order. */
 volatile HYP_U64 HypFatalRecord[4];
@@ -80,6 +82,8 @@ static void Acquire(HYP_FRAME *Frame, HYP_U32 Cpu)
                      : "memory");
     if (!Failed)
       return;
+    if (!HYP_DIAGNOSTICS)
+      continue;
 
     Now = READ_SYS(cntpct_el0);
     if (!Waiting) {
@@ -129,8 +133,12 @@ static HYP_U32 CpuIndex(void)
 **/
 static void Record(HYP_FRAME *Frame, HYP_U32 Status, HYP_U32 Word)
 {
-  volatile HYP_CPU_LOG *Log = &HypDiagnostics[CpuIndex()];
+  volatile HYP_CPU_LOG *Log;
 
+  if (!HYP_DIAGNOSTICS)
+    return;
+
+  Log              = &HypDiagnostics[CpuIndex()];
   Log->Status      = Status;
   Log->Pc          = Frame->Elr;
   Log->Instruction = Word;
@@ -154,6 +162,10 @@ Panic(HYP_FRAME *Frame, HYP_U32 Status, HYP_U32 Word)
   HYP_U64               Address =
       Status == HypBadPatch ? Frame->Elr - INSTRUCTION_SIZE : Frame->Far;
   int Displayed;
+
+  if (!HYP_DIAGNOSTICS)
+    for (;;)
+      __asm__ volatile("wfe");
 
   Log->FaultPa    = IPA_LIMIT;
   Log->FaultPte   = 0;
@@ -401,8 +413,8 @@ static HYP_U64 HandleVector(HYP_FRAME *Frame, const HYP_PATCH *Patch)
     }
 
     if (Status == HypOk) {
-      Log->Vectors++;
-      Log->Emulated++;
+      HYP_LOG(Log->Vectors++);
+      HYP_LOG(Log->Emulated++);
       Record(Frame, HypOk, Word);
 
       Frame->Elr  = Pc + INSTRUCTION_SIZE;
@@ -412,7 +424,7 @@ static HYP_U64 HandleVector(HYP_FRAME *Frame, const HYP_PATCH *Patch)
       return 1;
     }
 
-    Log->Declined++;
+    HYP_LOG(Log->Declined++);
     Record(Frame, Status, Word);
 
     if (Context->Fault.Valid) {
@@ -434,7 +446,7 @@ static HYP_U64 HandleVector(HYP_FRAME *Frame, const HYP_PATCH *Patch)
       WRITE_SYS(far_el1, Context->Fault.Address);
     }
   }
-  Log->Vectors++;
+  HYP_LOG(Log->Vectors++);
 
 Displace:
   Status = HypDisplace(Patch->Word, Frame, Frame->Elr - INSTRUCTION_SIZE);
@@ -490,8 +502,8 @@ static void EnableInterception(HYP_FRAME *Frame, volatile HYP_CPU_LOG *Log)
   if ((READ_SYS(hcr_el2) & HCR_VM) && READ_SYS(vttbr_el2) != (HYP_U64)HypStage2)
     Panic(Frame, HypExistingStage2, 0);
 
-  Log->Isar0 = READ_SYS(id_aa64isar0_el1);
-  Log->Isar1 = READ_SYS(id_aa64isar1_el1);
+  HYP_LOG(Log->Isar0 = READ_SYS(id_aa64isar0_el1));
+  HYP_LOG(Log->Isar1 = READ_SYS(id_aa64isar1_el1));
 
   WRITE_SYS(vtcr_el2, VTCR_IDENTITY_4GB);
   WRITE_SYS(vttbr_el2, (HYP_U64)HypStage2);
@@ -584,9 +596,9 @@ static void HandleStage2Abort(
   Page = Pa & ~PAGE_OFFSET_MASK;
 
   if (Frame->Esr & ESR_CACHE_MAINTENANCE) {
-    Log->RepeatedFaults = 0;
+    HYP_LOG(Log->RepeatedFaults = 0);
   }
-  else {
+  else if (HYP_DIAGNOSTICS) {
     if (Log->LastFaultPc == Frame->Elr && Log->LastFaultPage == Page &&
         Log->LastFaultClass != ExceptionClass)
       Log->RepeatedFaults++;
@@ -616,7 +628,7 @@ static void HandleStage2Abort(
       if (Status != HypOk)
         Panic(Frame, Status, 0);
     }
-    Log->Executions++;
+    HYP_LOG(Log->Executions++);
   }
   else {
     if (Frame->Esr & ESR_CACHE_MAINTENANCE) {
@@ -635,7 +647,7 @@ static void HandleStage2Abort(
     Status = HypStoreInstruction(Frame, Pa, Word);
     if (Status != HypOk)
       Panic(Frame, Status, Word);
-    Log->Writes++;
+    HYP_LOG(Log->Writes++);
   }
 }
 
@@ -668,7 +680,7 @@ static HYP_U64 HandleSystemRegister(HYP_FRAME *Frame, volatile HYP_CPU_LOG *Log)
 
   HypWriteRegister(Frame, Register, Value);
   Frame->Elr += INSTRUCTION_SIZE;
-  Log->IdReads++;
+  HYP_LOG(Log->IdReads++);
 
   return 1;
 }
@@ -678,9 +690,9 @@ BadPatch(HYP_FRAME *Frame, const HYP_PATCH *Patch, HYP_U32 Check, HYP_U64 Word)
 {
   volatile HYP_CPU_LOG *Log = &HypDiagnostics[CpuIndex()];
 
-  Log->PatchSourcePa   = Patch->Pa;
-  Log->PatchMemoryWord = Word;
-  Log->PatchCheck      = Check;
+  HYP_LOG(Log->PatchSourcePa = Patch->Pa);
+  HYP_LOG(Log->PatchMemoryWord = Word);
+  HYP_LOG(Log->PatchCheck = Check);
   Panic(Frame, HypBadPatch, Patch->Word);
 }
 
@@ -755,13 +767,13 @@ HYP_U64 HypDispatch(HYP_FRAME *Frame)
     for (;;)
       __asm__ volatile("wfe");
 
-  Log            = &HypDiagnostics[Cpu];
-  Log->ActivePc  = Frame->Elr;
-  Log->ActiveEsr = Frame->Esr;
-  Log->Entries++;
+  Log = &HypDiagnostics[Cpu];
+  HYP_LOG(Log->ActivePc = Frame->Elr);
+  HYP_LOG(Log->ActiveEsr = Frame->Esr);
+  HYP_LOG(Log->Entries++);
   if (ExceptionClass != HypEcInstructionAbort &&
       ExceptionClass != HypEcDataAbortLower)
-    Log->RepeatedFaults = 0;
+    HYP_LOG(Log->RepeatedFaults = 0);
 
   if (Ready != READY_SIGNATURE)
     Panic(Frame, HypBadState, 0);
@@ -788,7 +800,7 @@ HYP_U64 HypDispatch(HYP_FRAME *Frame)
   if (Frame->Event == EVENT_POWERGATE_WAKE ||
       (ExceptionClass == HypEcHvc64 &&
        (Frame->Esr & HVC_IMMEDIATE_MASK) == HYP_START_HVC)) {
-    Log->RepeatedFaults = 0;
+    HYP_LOG(Log->RepeatedFaults = 0);
     EnableInterception(Frame, Log);
     Handled = 1;
   }

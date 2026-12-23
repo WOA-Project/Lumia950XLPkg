@@ -81,7 +81,9 @@ STATIC VOID HypProcessorUpgradeInstall(VOID)
   VOID (*Initialize)(VOID)    = (VOID (*)(VOID))(UINTN)HYPINITIALIZE_ADDRESS;
   INT64               AbortOffset;
   UINT32              ExpectedAbortBranch;
+#if HYP_DIAGNOSTICS
   HYP_DISPLAY_CONFIG *Display = (VOID *)(UINTN)HYPDISPLAYCONFIG_ADDRESS;
+#endif
 
   for (Index = 0; gDeviceMemoryDescriptorEx[Index].Length != 0; Index++) {
     CONST ARM_MEMORY_REGION_DESCRIPTOR_EX *Region =
@@ -141,6 +143,7 @@ STATIC VOID HypProcessorUpgradeInstall(VOID)
 
   Initialize();
 
+#if HYP_DIAGNOSTICS
   if (FixedPcdGet32(PcdMipiFrameBufferPixelBpp) !=
           DISPLAY_BYTES_PER_PIXEL * 8 ||
       FixedPcdGet32(PcdMipiFrameBufferAddress) != DISPLAY_RESERVED_BASE ||
@@ -159,6 +162,7 @@ STATIC VOID HypProcessorUpgradeInstall(VOID)
   Display->Base   = FixedPcdGet32(PcdMipiFrameBufferAddress);
   Display->Width  = FixedPcdGet32(PcdMipiFrameBufferWidth);
   Display->Height = FixedPcdGet32(PcdMipiFrameBufferHeight);
+#endif
 
   WriteBackInvalidateDataCacheRange(
       (VOID *)(UINTN)HYP_BASE, HYP_LIMIT - HYP_BASE);

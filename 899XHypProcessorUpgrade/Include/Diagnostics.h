@@ -7,6 +7,19 @@
 
 #include "ProcessorUpgrade.h"
 
+/* Opt-in: counters, records, stall detection and the panel cost every trap. */
+#ifndef HYP_DIAGNOSTICS
+#define HYP_DIAGNOSTICS 0
+#endif
+
+/* Type-check a diagnostic statement, but emit it only in diagnostic builds. */
+#define HYP_LOG(...)                                                           \
+  do {                                                                         \
+    if (HYP_DIAGNOSTICS) {                                                     \
+      __VA_ARGS__;                                                             \
+    }                                                                          \
+  } while (0)
+
 #define REPORT_X 24
 #define REPORT_Y 24
 #define REPORT_SCALE 3

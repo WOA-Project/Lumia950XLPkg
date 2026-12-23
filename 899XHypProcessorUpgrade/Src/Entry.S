@@ -440,7 +440,9 @@ HypFatal:
   ldr x1, =HypStacks
   add x1, x1, x0, lsl #CPU_STACK_SHIFT
   add sp, x1, #CPU_STACK_PAGES, lsl #12
+#if HYP_DIAGNOSTICS
   bl HypReportFatal
+#endif
 1:
   wfe
   b 1b

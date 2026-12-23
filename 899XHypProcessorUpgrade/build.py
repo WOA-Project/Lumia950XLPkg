@@ -292,6 +292,11 @@ def main():
         "--platform", type=int, choices=(8992, 8994), required=True
     )
     parser.add_argument("--memory-4gb", action="store_true")
+    parser.add_argument(
+        "--advertise-emulated", action="store_true",
+        help="Report emulated LSE/LRCPC in the ID registers (slower; for "
+        "software that refuses to run without them)",
+    )
     parser.add_argument("--wsl", action="store_true")
     parser.add_argument("--prefix", default="aarch64-linux-gnu-")
     parser.add_argument("--verify-hyp", type=pathlib.Path)
@@ -299,6 +304,11 @@ def main():
         "--memory-map", type=pathlib.Path,
         default=ROOT.parent / "Include" / "Configuration" / "DeviceMemoryMap.h",
         help="Authoritative UEFI memory map (data input; no EDK2 build required)",
+    )
+    parser.add_argument(
+        "--diagnostics", action="store_true",
+        help="Include trap logs/counters, stall detection and the fatal "
+        "framebuffer panel (slower)",
     )
     args = parser.parse_args()
 
@@ -321,6 +331,8 @@ def main():
     definitions = [
         f"-DSILICON_PLATFORM={args.platform}",
         f"-DMEMORY_4GB={int(args.memory_4gb)}",
+        f"-DHYP_DIAGNOSTICS={int(args.diagnostics)}",
+        f"-DHYP_ADVERTISE_EMULATED={int(args.advertise_emulated)}",
     ]
     objects = compile_sources(
         tools,
@@ -334,7 +346,7 @@ def main():
             "Features.c",
             "Runtime.c",
             "Store.c",
-            "Diagnostics.c",
+            *(["Diagnostics.c"] if args.diagnostics else []),
             "Entry.S",
         ],
         definitions,
@@ -403,15 +415,15 @@ def main():
         "HypSync64",
         "HypSync32",
         "HypWake",
-        "HypDiagnostics",
         "HypFatalRecord",
-        "HypDisplayConfig",
         "HypEnd",
+        *(["HypDiagnostics", "HypDisplayConfig"] if args.diagnostics else []),
     ):
         header.append(
             f"#define {name.upper()}_ADDRESS 0x{addresses[name]:08X}ULL"
         )
 
+    header.append(f"#define HYP_DIAGNOSTICS {int(args.diagnostics)}")
     header.append(byte_array("HypPayload", payload.read_bytes()))
     for name, data in shims:
         header.append(byte_array(name, data))
@@ -424,8 +436,14 @@ def main():
         f"reserved usage {addresses['HypEnd'] - addresses['HypStart']:#x}"
     )
     print(
-        f"Diagnostics {addresses['HypDiagnostics']:#x}, "
-        f"fatal record {addresses['HypFatalRecord']:#x}"
+        "Emulated LSE/LRCPC: "
+        + ("advertised" if args.advertise_emulated else "hidden from ID registers")
+    )
+    print(
+        "Diagnostics "
+        + (f"{addresses['HypDiagnostics']:#x}, " if args.diagnostics
+           else "disabled, ")
+        + f"fatal record {addresses['HypFatalRecord']:#x}"
     )
 
 
