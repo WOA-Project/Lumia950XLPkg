@@ -33,9 +33,13 @@ apt-get update
 apt-get install -y powershell
 
 # Linaro Toolchains
-cd /opt
-wget http://releases.linaro.org/components/toolchain/binaries/7.5-2019.12/aarch64-elf/gcc-linaro-7.5.0-2019.12-x86_64_aarch64-elf.tar.xz
-tar xf gcc-linaro-7.5.0-2019.12-x86_64_aarch64-elf.tar.xz
+# releases.linaro.org no longer serves these; Arm hosts the same archives.
+# Stop here if the toolchain is unavailable, as nothing can be built without it.
+toolchain=gcc-linaro-7.5.0-2019.12-x86_64_aarch64-elf.tar.xz
+cd /opt || exit 1
+wget -nv -O "$toolchain" "https://developer.arm.com/-/cdn-downloads/permalink/legacy-linaro-gnu-toolchains/7.5-2019.12/$toolchain" || exit 1
+echo "73689fb3e71beeecebd6434d60efad4cb926153d48399e4d16fb45395d9c81a0  $toolchain" | sha256sum -c - || exit 1
+tar xf "$toolchain" || exit 1
 
 # Skip ACPI toolchain (prebuilt tables)
 

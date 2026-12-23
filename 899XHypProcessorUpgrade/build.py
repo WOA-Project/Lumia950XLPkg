@@ -19,6 +19,7 @@ class Toolchain:
     def __init__(self, wsl=False, prefix="aarch64-linux-gnu-"):
         self.wsl = wsl
         self.prefix = prefix
+        self.optional_flags = None
 
     def path(self, path):
         path = pathlib.Path(path).resolve()
@@ -39,12 +40,28 @@ class Toolchain:
             return subprocess.check_output(command, text=True, input=input_text)
         subprocess.run(command, check=True, text=True, input=input_text)
 
+    def flags(self):
+        """Return FLAGS plus the OPTIONAL_FLAGS this compiler understands."""
+        if self.optional_flags is None:
+            # Check the compiler itself first, so that a missing or broken one
+            # is reported instead of looking like an unsupported option.
+            probe = ["-E", "-x", "c", "-"]
+            self.run("gcc", *probe, capture=True, input_text="")
+            command = (["wsl", "--exec"] if self.wsl else []) + [self.prefix + "gcc"]
+            self.optional_flags = [
+                flag for flag in OPTIONAL_FLAGS
+                if subprocess.run(
+                    [*command, flag, *probe], input="", text=True,
+                    capture_output=True,
+                ).returncode == 0
+            ]
+        return [*FLAGS, *self.optional_flags]
+
 
 FLAGS = [
     "-march=armv8-a",
     "-mgeneral-regs-only",
     "-mstrict-align",
-    "-mno-outline-atomics",
     "-mfix-cortex-a53-835769",
     "-ffreestanding",
     "-fno-builtin",
@@ -60,6 +77,10 @@ FLAGS = [
     "-O2",
     "-std=gnu11",
 ]
+
+# Newer GCCs turn atomics into libgcc calls unless told not to. Older ones, such
+# as the Linaro 7.5.0 used by CI, always inline them and reject the option.
+OPTIONAL_FLAGS = ["-mno-outline-atomics"]
 
 
 @dataclass(frozen=True)
@@ -220,7 +241,7 @@ def compile_sources(tools, output, names, definitions=()):
         obj = output / (pathlib.Path(name).stem + ".o")
         tools.run(
             "gcc",
-            *FLAGS,
+            *tools.flags(),
             *definitions,
             "-I",
             tools.path(INCLUDE),
