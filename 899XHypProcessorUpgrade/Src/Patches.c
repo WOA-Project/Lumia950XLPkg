@@ -20,19 +20,29 @@ void HypMakeWritable(HYP_U64 Page)
 {
   HYP_U32    Index;
   HYP_PATCH *Patch;
+  int        Restored = 0;
 
-  HypSetPageAccess(Page, S2_READ | XN);
+  /* Another CPU may have completed the same transition while we waited. */
+  if (HypIsPageWritable(Page))
+    return;
 
   for (Index = 0; Index < PatchCount; Index++) {
     Patch = &Patches[Index];
 
     if (Patch->Active && (Patch->Pa & ~PAGE_OFFSET_MASK) == Page) {
+      /* Stop execution on every CPU before changing instruction bytes. */
+      if (!Restored)
+        HypSetPageAccess(Page, S2_READ | XN);
+
       *(volatile HYP_U32 *)Patch->Pa = Patch->Word;
       Patch->Active                  = 0;
+      Restored                       = 1;
     }
   }
 
-  HypSyncCode(Page, HYP_PAGE_SIZE);
+  if (Restored)
+    HypSyncCode(Page, HYP_PAGE_SIZE);
+  /* Broadcast: a stale entry elsewhere would trap native stores we reject. */
   HypSetPageAccess(Page, S2_READ | S2_WRITE | XN);
 }
 
@@ -127,6 +137,7 @@ static int PrepareExecute(HYP_U64 Page)
   HYP_U32 Cpu;
   HYP_U32 Slot;
   HYP_U32 Status;
+  HYP_U32 Installed = PatchCount;
 
   HypSetPageAccess(Page, S2_READ | XN);
 
@@ -148,8 +159,10 @@ static int PrepareExecute(HYP_U64 Page)
     }
   }
 
-  HypSyncCode(Page, HYP_PAGE_SIZE);
-  HypSetPageAccess(Page, S2_READ);
+  /* Unpatched bytes are unchanged; the guest synchronizes its own code. */
+  if (PatchCount != Installed)
+    HypSyncCode(Page, HYP_PAGE_SIZE);
+  HypGrantPageAccess(Page, S2_READ);
 
   return HypOk;
 }
@@ -162,8 +175,10 @@ int HypPrepareExecute(HYP_U64 Page)
   HYP_U64 Pte  = HypStage2Descriptor(Page);
   HYP_U64 Mask = DESC_TABLE_OR_PAGE | S2_READ | S2_WRITE | XN;
 
-  if ((Pte & Mask) == (DESC_TABLE_OR_PAGE | S2_READ))
+  if ((Pte & Mask) == (DESC_TABLE_OR_PAGE | S2_READ)) {
+    HypInvalidateStage2Local();
     return HypOk;
+  }
 
   return PrepareExecute(Page);
 }
@@ -193,6 +208,18 @@ int HypHookVectors(HYP_U32 Cpu, HYP_U64 Va)
   VectorBases[Cpu].Pa    = Pa;
   VectorBases[Cpu].Valid = 1;
   return PrepareExecute(Pa & ~PAGE_OFFSET_MASK);
+}
+
+/**
+  Recognize a live vector hook from records alone, without the dispatch lock.
+
+  Pa, Kind and Slot never change after a patch is published, and VectorBases
+  entries are only written by their own CPU.
+**/
+int HypIsCurrentVector(HYP_U32 Cpu, const HYP_PATCH *Patch)
+{
+  return Patch->Kind == HypPatchVectorEntry && VectorBases[Cpu].Valid &&
+         VectorBases[Cpu].Pa + Patch->Slot * VECTOR_SLOT_SIZE == Patch->Pa;
 }
 
 /**

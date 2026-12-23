@@ -103,6 +103,18 @@ void HypInvalidateStage2(void)
 }
 
 /**
+  Drop this CPU's guest translations after execute permission was only added.
+**/
+void HypInvalidateStage2Local(void)
+{
+  __asm__ volatile("dsb ishst\n"
+                   "tlbi vmalls12e1\n"
+                   "dsb nsh\n"
+                   "isb\n" ::
+                       : "memory");
+}
+
+/**
   Clean code bytes to PoC and invalidate shared instruction caches.
 **/
 void HypSyncCode(HYP_U64 Pa, HYP_U64 Length)
@@ -207,9 +219,21 @@ void HypSetPageAccess(HYP_U64 Page, HYP_U64 Permissions)
 }
 
 /**
+  Add execute permission without interrupting the other CPUs' translations.
+**/
+void HypGrantPageAccess(HYP_U64 Page, HYP_U64 Permissions)
+{
+  *(volatile HYP_U64 *)Stage2Pte(Page) = Page | S2_NORMAL_PAGE | Permissions;
+  HypInvalidateStage2Local();
+}
+
+/**
   Test stage-2 write permission without exposing the private leaf table.
 **/
-int HypIsPageWritable(HYP_U64 Pa) { return (*Stage2Pte(Pa) & S2_WRITE) != 0; }
+int HypIsPageWritable(HYP_U64 Pa)
+{
+  return (*(volatile HYP_U64 *)Stage2Pte(Pa) & S2_WRITE) != 0;
+}
 
 HYP_U64 HypStage2Descriptor(HYP_U64 Pa)
 {

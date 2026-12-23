@@ -57,7 +57,9 @@ enum {
   HypBadState,
   HypRepeatedFault,
   HypEl2Exception,
-  HypLockTimeout
+  HypLockTimeout,
+  /* Internal: retry under the global lock; never recorded or reported. */
+  HypLockRequired
 };
 
 typedef struct {
@@ -69,8 +71,9 @@ typedef struct {
   HYP_U32 Polynomial;
 } HYP_INSTRUCTION;
 
-/* Per-CPU diagnostic layout consumed by the debugger and fatal panel. */
-typedef struct {
+/* Per-CPU diagnostic layout consumed by the debugger and fatal panel. Slots are
+   cache-line aligned (256-byte stride): every trap updates its own counters. */
+typedef struct __attribute__((aligned(64))) {
   HYP_U64 Entries;
   HYP_U64 Executions;
   HYP_U64 Writes;
@@ -166,7 +169,8 @@ void HypWriteRegister(HYP_FRAME *Frame, HYP_U32 Register, HYP_U64 Value);
 /**
   Validate a guest operand and invoke the Armv8.0 atomic/load backend.
 
-  Runtime supplies permission checks and recoverable fault context. Host tests
+  Runtime supplies permission checks and recoverable fault context, returning
+  HypLockRequired before any side effect if the dispatch lock is needed. Host tests
   instead restrict accesses to their mapped data page. Old is valid on HypOk.
 **/
 int HypMemoryAccess(
@@ -200,7 +204,8 @@ void HypAtomic(
 void HypInitialize(void);
 
 /**
-  Dispatch a saved EL2 frame under the global runtime lock.
+  Dispatch a saved EL2 frame, taking the global runtime lock only for operations
+  that change patches, stage-2 permissions or shared EL2 aliases.
 
   Return one to resume the updated frame, or zero to chain to stock HYP.
 **/

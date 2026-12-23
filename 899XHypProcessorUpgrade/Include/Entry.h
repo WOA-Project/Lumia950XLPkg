@@ -15,6 +15,16 @@
 #define ENTRY_X0 (ENTRY_SCTLR + 16)
 #define ENTRY_SIZE (ENTRY_X0 + 16)
 
+/* Stock EL2 state kept above the resident frame, at the top of each stack. */
+#define RESIDENT_TTBR 0
+#define RESIDENT_MAIR 16
+#define RESIDENT_SCTLR 32
+#define RESIDENT_SP 40
+#define RESIDENT_SIZE 48
+
+/* HCR_EL2.FMO/IMO/AMO: asynchronous exceptions routed to stock HYP vectors. */
+#define HCR_ASYNC_ROUTING 0x38
+
 #define EVENT_SYNC64 0
 #define EVENT_SYNC32 1
 #define EVENT_WAKE 2
@@ -38,7 +48,18 @@
   stp \a, \b, [sp, #\offset]
 .endm
 
-.macro restore_registers
+.macro copy_frame source, destination
+  mov x2, \source
+  mov x3, \destination
+  add x4, x2, #FRAME_SIZE
+1:
+  ldp x0, x1, [x2], #16
+  stp x0, x1, [x3], #16
+  cmp x2, x4
+  b.lo 1b
+.endm
+
+.macro load_registers
   ldp x2, x3, [sp, #16]
   ldp x4, x5, [sp, #32]
   ldp x6, x7, [sp, #48]
@@ -54,6 +75,10 @@
   ldp x26, x27, [sp, #208]
   ldp x28, x29, [sp, #224]
   ldr x30, [sp, #FRAME_X30]
+.endm
+
+.macro restore_registers
+  load_registers
   add sp, sp, #ENTRY_X0
 .endm
 /* clang-format on */

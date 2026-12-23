@@ -94,6 +94,11 @@ HypReturnWake:
 /**
   Save the complete integer/mapping frame and dispatch on a private EL2 stack.
 
+  This slow path runs only when the stock HYP context is installed: the first
+  trap after activation, a powergate wake or an exception forwarded to stock
+  HYP. A handled trap then leaves the private context resident, so following
+  traps enter through HypVectors without any mapping switch.
+
   The mapped shim has disabled translation. The old HYP stack is identity
   addressed during the transition. Discard its private cached aliases before
   reading the new frame, and clean/invalidate after the final private read
@@ -196,6 +201,45 @@ HypEntry:
 
   mov x0, x19
   bl HypDispatch
+  cbz x0, .Lreturn_stock
+  ldr x1, [x19, #FRAME_EVENT]
+  cmp x1, #EVENT_WAKE
+  b.eq .Lreturn_stock
+  /* Only synchronous lower-EL vectors can be forwarded back to stock HYP. */
+  mrs x1, hcr_el2
+  tst x1, #HCR_ASYNC_ROUTING
+  b.ne .Lreturn_stock
+
+  /* Keep the private context: remember stock state at the top of our stack. */
+  sub sp, sp, #RESIDENT_SIZE
+  ldp x0, x1, [x19, #FRAME_TTBR]
+  stp x0, x1, [sp, #RESIDENT_TTBR]
+  ldp x0, x1, [x19, #FRAME_MAIR]
+  stp x0, x1, [sp, #RESIDENT_MAIR]
+  ldr x0, [x19, #FRAME_SCTLR]
+  add x1, x19, #ENTRY_SIZE
+  stp x0, x1, [sp, #RESIDENT_SCTLR]
+  sub sp, sp, #FRAME_SIZE
+  mov x5, sp
+  copy_frame x19, x5
+
+  /* Stock HYP reuses this stack; leave no private alias of the old frame. */
+  mov x0, x19
+  add x1, x19, #ENTRY_SIZE
+1:
+  dc civac, x0
+  add x0, x0, #16
+  cmp x0, x1
+  b.lo 1b
+  dsb sy
+  b .Lresident_return
+
+/**
+  Leave the private context through the stock mapping and return shims.
+
+  x0 is the dispatch result and x19 a complete frame on the stock HYP stack.
+**/
+.Lreturn_stock:
   str x0, [x19, #FRAME_HANDLED]
   mov sp, x19
 
@@ -262,16 +306,111 @@ HypEntry:
   restore_registers
   b HypReturnWake
 
+/**
+  Handle a lower-EL trap with the private EL2 context already installed.
+
+  The vector allocated a frame, saved x0/x1 and placed the event in x0. SP is
+  the CPU's private, always-cacheable stack, so neither translation changes
+  nor cache/TLB maintenance are needed on this path.
+**/
+.Lresident_entry:
+  save_pair x2, x3, 16
+  save_pair x4, x5, 32
+  save_pair x6, x7, 48
+  save_pair x8, x9, 64
+  save_pair x10, x11, 80
+  save_pair x12, x13, 96
+  save_pair x14, x15, 112
+  save_pair x16, x17, 128
+  save_pair x18, x19, 144
+  save_pair x20, x21, 160
+  save_pair x22, x23, 176
+  save_pair x24, x25, 192
+  save_pair x26, x27, 208
+  save_pair x28, x29, 224
+  str x30, [sp, #FRAME_X30]
+  str x0, [sp, #FRAME_EVENT]
+
+  mrs x0, sp_el0
+  mrs x1, sp_el1
+  stp x0, x1, [sp, #FRAME_SP0]
+  mrs x0, elr_el2
+  mrs x1, spsr_el2
+  stp x0, x1, [sp, #FRAME_ELR]
+  mrs x0, esr_el2
+  mrs x1, far_el2
+  stp x0, x1, [sp, #FRAME_ESR]
+  mrs x0, hpfar_el2
+  str x0, [sp, #FRAME_HPFAR]
+  mrs x0, par_el1
+  str x0, [sp, #FRAME_PAR]
+
+  mov x0, sp
+  bl HypDispatch
+  cbz x0, .Lresident_chain
+
+.Lresident_return:
+  ldp x0, x1, [sp, #FRAME_SP0]
+  msr sp_el0, x0
+  msr sp_el1, x1
+  ldp x0, x1, [sp, #FRAME_ELR]
+  msr elr_el2, x0
+  msr spsr_el2, x1
+  ldr x0, [sp, #FRAME_PAR]
+  msr par_el1, x0
+  load_registers
+  ldp x0, x1, [sp], #FRAME_SIZE
+  eret
+
+/**
+  Rebuild a stock-stack frame and forward an unclaimed trap to stock HYP.
+
+  Stock HYP returns to the guest itself with its own context installed; the
+  next trap uses the slow path once and makes the private context resident.
+**/
+.Lresident_chain:
+  mov x19, sp
+  ldp x6, x7, [sp, #(FRAME_SIZE + RESIDENT_SCTLR)]
+  sub x20, x7, #ENTRY_SIZE
+  copy_frame x19, x20
+  ldp x0, x1, [x19, #(FRAME_SIZE + RESIDENT_TTBR)]
+  stp x0, x1, [x20, #FRAME_TTBR]
+  ldp x0, x1, [x19, #(FRAME_SIZE + RESIDENT_MAIR)]
+  stp x0, x1, [x20, #FRAME_MAIR]
+  str x6, [x20, #FRAME_SCTLR]
+  mov x19, x20
+  mov x0, #0
+  b .Lreturn_stock
+
 .ltorg
+
+.macro resident_vector event
+  sub sp, sp, #FRAME_SIZE
+  stp x0, x1, [sp]
+  mov x0, #\event
+  b .Lresident_entry
+  .space 112
+.endm
+
+.macro fatal_vectors count
+.rept \count
+  b HypFatal
+  .space 124
+.endr
+.endm
 
 .section .text.vectors, "ax"
 .balign 2048
 .global HypVectors
 HypVectors:
-.rept 16
-  b HypFatal
-  .space 124
-.endr
+  /* Current EL, SP_EL0 and SP_EL2. */
+  fatal_vectors 8
+  /* Lower EL, AArch64: synchronous, then IRQ/FIQ/SError. */
+  resident_vector EVENT_SYNC64
+  fatal_vectors 3
+  /* Lower EL, AArch32. */
+  resident_vector EVENT_SYNC32
+  fatal_vectors 3
 
 .text
 .global HypFatal

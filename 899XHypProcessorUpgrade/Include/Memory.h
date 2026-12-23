@@ -1,8 +1,9 @@
 /** @file
   Private EL2 mappings and checked guest-memory translation.
 
-  Runtime calls require the global dispatch lock, except for initialization
-  before interception is enabled. Only LDAPR may read declared Device regions.
+  Calls that change mappings require the global dispatch lock, except for
+  initialization before interception is enabled. Translation and permission
+  queries are lock-free. Only LDAPR may read declared Device regions.
 **/
 
 #ifndef SOC899X_HYP_PROCESSOR_UPGRADE_MEMORY_H
@@ -141,6 +142,20 @@ void HypUnmapReadAlias(void);
   Publishes the descriptor and invalidates guest translations.
 **/
 void HypSetPageAccess(HYP_U64 Page, HYP_U64 Permissions);
+
+/**
+  Add execute permission to a page, invalidating only this CPU's guest translations.
+
+  Another CPU can take one more instruction fault from a stale XN TLB entry;
+  HypPrepareExecute then calls HypInvalidateStage2Local and retries. Never use
+  this to grant write access or to remove a permission.
+**/
+void HypGrantPageAccess(HYP_U64 Page, HYP_U64 Permissions);
+
+/**
+  Discard this CPU's stale guest translations after a spurious fault.
+**/
+void HypInvalidateStage2Local(void);
 
 /**
   Test stage-2 write permission for a validated physical RAM address.

@@ -1,7 +1,9 @@
 /** @file
   Resident EL2 exception dispatch, diagnostics and emulation callbacks.
 
-  Patch updates and emulation callbacks execute under the global runtime lock.
+  Patch, stage-2 and shared-alias updates execute under the global runtime lock.
+  ID reads, displaced vector entries and Normal WB emulation use only per-CPU
+  state and stay lock-free, so CPUs do not serialize on each other's traps.
 **/
 
 #include "Runtime.h"
@@ -18,21 +20,26 @@ volatile HYP_CPU_LOG HypDiagnostics[HYP_CPU_COUNT];
 /* Entry.S captures ESR_EL2, ELR_EL2, FAR_EL2 and SPSR_EL2, in that order. */
 volatile HYP_U64 HypFatalRecord[4];
 
-static HYP_U32 Lock;
-static HYP_U64 Ready;
-static HYP_U64 CurrentPstate;
+/* Every trap reads Ready; keep lock traffic off its cache line. */
+static HYP_U32 Lock __attribute__((aligned(64)));
+static HYP_U64 Ready __attribute__((aligned(64)));
 
-static struct {
-  HYP_U64 Address;
-  HYP_U32 Fsc;
-  HYP_U32 Write;
-  HYP_U32 Valid;
-} AccessFault;
+/* Emulation state of each CPU's current trap, on separate cache lines. */
+static struct __attribute__((aligned(64))) {
+  HYP_U64 Pstate;
+  HYP_U32 Locked;
+  struct {
+    HYP_U64 Address;
+    HYP_U32 Fsc;
+    HYP_U32 Write;
+    HYP_U32 Valid;
+  } Fault;
+} Contexts[HYP_CPU_COUNT];
 
 _Static_assert(sizeof(HYP_FRAME) == 368, "Entry.S frame layout");
 _Static_assert(
     __builtin_offsetof(HYP_FRAME, Event) == 352, "Entry.S event offset");
-_Static_assert(sizeof(HYP_CPU_LOG) == 232, "Diagnostic log layout");
+_Static_assert(sizeof(HYP_CPU_LOG) == 256, "Diagnostic log layout");
 
 __attribute__((noreturn)) static void
 Panic(HYP_FRAME *Frame, HYP_U32 Status, HYP_U32 Word);
@@ -192,7 +199,12 @@ static int GuestTranslationFault(HYP_U32 *Fsc)
 /**
   Validate a guest memory operand and execute its atomic operation or RCpc load.
 
-  CurrentPstate selects the faulting context's access permissions. Recoverable
+  Without the dispatch lock, HypLockRequired is returned before any side effect
+  when a protected page must become writable or a temporary alias is needed.
+  An unlocked atomic can race another CPU first executing the same page, like a
+  native guest store can race that CPU's instruction fetch.
+
+  The saved PSTATE selects the faulting context's access permissions. Recoverable
   stage-1 and alignment faults are saved for conversion to an EL1 Data Abort.
 
   @param[in]  Instruction  Decoded operation and access width.
@@ -209,7 +221,6 @@ int HypMemoryAccess(
 {
   HYP_U64 Pa;
   HYP_U64 Operand;
-  HYP_U64 WritePa;
   HYP_U64 Attributes;
   HYP_U32 Size   = Instruction->Bytes * (Instruction->Op == HypCasp ? 2 : 1);
   HYP_U32 Access = HypAccessNormal;
@@ -217,18 +228,23 @@ int HypMemoryAccess(
   int     Write = Instruction->Op != HypLdapr;
   int     ReadAlias;
 
-  if (!Write)
+  __typeof__(&Contexts[0]) Context = &Contexts[CpuIndex()];
+
+  /* Stage-1 write permission implies read permission at the same EL. */
+  if (Write)
+    Access |= HypAccessWrite;
+  else
     Access |= HypAccessDeviceRead | HypAccessNonCacheable;
 
-  if ((CurrentPstate & PSTATE_MODE_MASK) == PSTATE_EL0T)
+  if ((Context->Pstate & PSTATE_MODE_MASK) == PSTATE_EL0T)
     Access |= HypAccessUser;
 
-  AccessFault.Address = Address;
-  AccessFault.Write   = Write;
+  Context->Fault.Address = Address;
+  Context->Fault.Write   = Write;
 
   if (Address & (Size - 1)) {
-    AccessFault.Fsc   = FSC_ALIGNMENT;
-    AccessFault.Valid = 1;
+    Context->Fault.Fsc   = FSC_ALIGNMENT;
+    Context->Fault.Valid = 1;
     return HypAlignment;
   }
 
@@ -236,19 +252,17 @@ int HypMemoryAccess(
   if (Status != HypOk)
     goto Fault;
 
-  if (Write) {
-    Status = HypTranslate(Address, Access | HypAccessWrite, &WritePa);
-    if (Status != HypOk)
-      goto Fault;
-    if (Pa != WritePa)
-      return HypTranslation;
-
-    if (!HypIsPageWritable(Pa))
-      HypMakeWritable(Pa & ~PAGE_OFFSET_MASK);
-  }
-
   Attributes = READ_SYS(par_el1) >> PAR_ATTRIBUTE_SHIFT;
   ReadAlias  = !Write && Attributes != PAR_NORMAL_WB;
+
+  if (Write && !HypIsPageWritable(Pa)) {
+    if (!Context->Locked)
+      return HypLockRequired;
+    HypMakeWritable(Pa & ~PAGE_OFFSET_MASK);
+  }
+  if (ReadAlias && !Context->Locked)
+    return HypLockRequired;
+
   Operand = ReadAlias ? HypMapReadAlias(Pa, Attributes == PAR_NORMAL_NC) : Pa;
   HypAtomic(
       Operand, Instruction->Bytes, Instruction->Op, Compare[0], Compare[1],
@@ -259,8 +273,8 @@ int HypMemoryAccess(
   return HypOk;
 
 Fault:
-  if (Status == HypTranslation && GuestTranslationFault(&AccessFault.Fsc))
-    AccessFault.Valid = 1;
+  if (Status == HypTranslation && GuestTranslationFault(&Context->Fault.Fsc))
+    Context->Fault.Valid = 1;
 
   return Status;
 }
@@ -341,7 +355,8 @@ int HypVectorStore(HYP_U64 Address, HYP_U64 First, HYP_U64 Second)
   @param[in,out] Frame  Saved vector-entry context.
   @param[in]     Patch  Patch identifying the original vector instruction.
 
-  @return One when handled. Unrecoverable assumptions stop the CPU.
+  @return One when handled, or zero without guest-visible effects if emulation
+          needs the dispatch lock. Unrecoverable assumptions stop the CPU.
 **/
 static HYP_U64 HandleVector(HYP_FRAME *Frame, const HYP_PATCH *Patch)
 {
@@ -351,7 +366,10 @@ static HYP_U64 HandleVector(HYP_FRAME *Frame, const HYP_PATCH *Patch)
   HYP_U32               Word             = 0;
   HYP_U32               Status           = HypUnknown;
   int                   InstructionFault = 0;
-  volatile HYP_CPU_LOG *Log              = &HypDiagnostics[CpuIndex()];
+  HYP_U32               Cpu              = CpuIndex();
+  volatile HYP_CPU_LOG *Log              = &HypDiagnostics[Cpu];
+
+  __typeof__(&Contexts[0]) Context = &Contexts[Cpu];
 
   /* Copied or retired hooks are ordinary displaced instructions, not vectors.
    */
@@ -359,29 +377,31 @@ static HYP_U64 HandleVector(HYP_FRAME *Frame, const HYP_PATCH *Patch)
       READ_SYS(vbar_el1) + Patch->Slot * VECTOR_SLOT_SIZE)
     goto Displace;
 
-  Log->Vectors++;
-
   if ((READ_SYS(esr_el1) >> ESR_CLASS_SHIFT) == HypEcUndefined &&
       !(Pstate & PSTATE_AARCH32)) {
-    AccessFault.Valid = 0;
+    Context->Fault.Valid = 0;
 
     /* Use EL1 permission so EL0 execute-only code can also be inspected. */
     Status = HypTranslate(Pc, HypAccessKernel, &Pa);
     if (Status == HypOk) {
-      Word          = *(volatile HYP_U32 *)Pa;
-      CurrentPstate = Pstate;
-      Status        = HypEmulate(Word, Frame, Pstate);
+      Word            = *(volatile HYP_U32 *)Pa;
+      Context->Pstate = Pstate;
+      Status          = HypEmulate(Word, Frame, Pstate);
+      if (Status == HypLockRequired)
+        return 0;
     }
     else if (
-        Status == HypTranslation && GuestTranslationFault(&AccessFault.Fsc)) {
+        Status == HypTranslation &&
+        GuestTranslationFault(&Context->Fault.Fsc)) {
       /* An instruction-side TLB hit can outlive a cleared page-table AF. */
-      AccessFault.Address = Pc;
-      AccessFault.Write   = 0;
-      AccessFault.Valid   = 1;
-      InstructionFault    = 1;
+      Context->Fault.Address = Pc;
+      Context->Fault.Write   = 0;
+      Context->Fault.Valid   = 1;
+      InstructionFault       = 1;
     }
 
     if (Status == HypOk) {
+      Log->Vectors++;
       Log->Emulated++;
       Record(Frame, HypOk, Word);
 
@@ -395,7 +415,7 @@ static HYP_U64 HandleVector(HYP_FRAME *Frame, const HYP_PATCH *Patch)
     Log->Declined++;
     Record(Frame, Status, Word);
 
-    if (AccessFault.Valid) {
+    if (Context->Fault.Valid) {
       /* We are already at the correct EL1 vector with the untouched context. */
       HYP_U64 ExceptionClass =
           InstructionFault ? HypEcInstructionAbortSame : HypEcDataAbortSame;
@@ -406,14 +426,15 @@ static HYP_U64 HandleVector(HYP_FRAME *Frame, const HYP_PATCH *Patch)
             InstructionFault ? HypEcInstructionAbort : HypEcDataAbortLower;
 
       Esr = (ExceptionClass << ESR_CLASS_SHIFT) | ESR_INSTRUCTION_32BIT |
-            AccessFault.Fsc;
-      if (AccessFault.Write)
+            Context->Fault.Fsc;
+      if (Context->Fault.Write)
         Esr |= ESR_WRITE;
 
       WRITE_SYS(esr_el1, Esr);
-      WRITE_SYS(far_el1, AccessFault.Address);
+      WRITE_SYS(far_el1, Context->Fault.Address);
     }
   }
+  Log->Vectors++;
 
 Displace:
   Status = HypDisplace(Patch->Word, Frame, Frame->Elr - INSTRUCTION_SIZE);
@@ -421,6 +442,33 @@ Displace:
     Panic(Frame, Status, Patch->Word);
 
   return 1;
+}
+
+/**
+  Handle a trap from this CPU's own live vector table without the global lock.
+
+  This is the path of every guest syscall, page fault and missing instruction.
+  The delivered HVC immediate identifies a record of our registered table, so
+  its bytes need no re-reading. Copied/retired hooks and STP prologues, which
+  can modify protected pages, are left to the locked path.
+
+  @return One if handled, zero to retry under the lock.
+**/
+static HYP_U64 HandleCurrentVector(HYP_FRAME *Frame, HYP_U32 Cpu)
+{
+  const HYP_PATCH *Patch =
+      HypFindPatch((HYP_U32)(Frame->Esr & HVC_IMMEDIATE_MASK));
+
+  if (!Patch || !HypIsCurrentVector(Cpu, Patch) ||
+      Frame->Elr - INSTRUCTION_SIZE !=
+          READ_SYS(vbar_el1) + Patch->Slot * VECTOR_SLOT_SIZE)
+    return 0;
+
+  if ((Patch->Word & STP_PREINDEX_SP_MASK) == STP_PREINDEX_SP_ENCODING ||
+      (Patch->Word & STP_OFFSET_MASK) == STP_OFFSET_ENCODING)
+    return 0;
+
+  return HandleVector(Frame, Patch);
 }
 
 /**
@@ -707,8 +755,6 @@ HYP_U64 HypDispatch(HYP_FRAME *Frame)
     for (;;)
       __asm__ volatile("wfe");
 
-  Acquire(Frame, Cpu);
-
   Log            = &HypDiagnostics[Cpu];
   Log->ActivePc  = Frame->Elr;
   Log->ActiveEsr = Frame->Esr;
@@ -719,6 +765,25 @@ HYP_U64 HypDispatch(HYP_FRAME *Frame)
 
   if (Ready != READY_SIGNATURE)
     Panic(Frame, HypBadState, 0);
+
+  if (Frame->Event != EVENT_POWERGATE_WAKE) {
+    switch (ExceptionClass) {
+    case HypEcHvc64:
+      if (HandleCurrentVector(Frame, Cpu))
+        return 1;
+      break;
+    case HypEcSystemRegister:
+      return HandleSystemRegister(Frame, Log);
+    case HypEcInstructionAbort:
+    case HypEcDataAbortLower:
+      break;
+    default:
+      return 0;
+    }
+  }
+
+  Acquire(Frame, Cpu);
+  Contexts[Cpu].Locked = 1;
 
   if (Frame->Event == EVENT_POWERGATE_WAKE ||
       (ExceptionClass == HypEcHvc64 &&
@@ -734,17 +799,13 @@ HYP_U64 HypDispatch(HYP_FRAME *Frame)
       HandleStage2Abort(Frame, Log, ExceptionClass);
       Handled = 1;
       break;
-    case HypEcSystemRegister:
-      Handled = HandleSystemRegister(Frame, Log);
-      break;
-    case HypEcHvc64:
-      Handled = HandleHvc(Frame);
-      break;
     default:
+      Handled = HandleHvc(Frame);
       break;
     }
   }
 
+  Contexts[Cpu].Locked = 0;
   Release();
 
   return Handled;

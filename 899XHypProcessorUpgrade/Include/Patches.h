@@ -1,7 +1,8 @@
 /** @file
   Guest instruction patching and EL1 vector instrumentation.
 
-  All calls require the global dispatch lock. Patch storage remains private
+  Calls that install or restore patches require the global dispatch lock.
+  HypFindPatch and HypIsCurrentVector are lock-free. Patch storage remains private
   to Patches.c; returned records are read-only and never reused.
 **/
 
@@ -68,6 +69,13 @@ void HypForgetVectors(HYP_U32 Cpu);
   @return HypOk or an alignment, translation or patch-installation status.
 **/
 int HypHookVectors(HYP_U32 Cpu, HYP_U64 Va);
+
+/**
+  Test whether a patch instruments this CPU's own registered vector table.
+
+  Only the owning CPU may call this; it never reads guest memory.
+**/
+int HypIsCurrentVector(HYP_U32 Cpu, const HYP_PATCH *Patch);
 
 /**
   Look up the lifetime record identified by an HVC immediate.
