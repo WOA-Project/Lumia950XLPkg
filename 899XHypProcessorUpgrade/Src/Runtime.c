@@ -9,6 +9,7 @@
 #include "Runtime.h"
 #include "Arch.h"
 #include "Diagnostics.h"
+#include "Entry.h"
 #include "Features.h"
 #include "Memory.h"
 #include "Patches.h"
@@ -39,6 +40,10 @@ static struct __attribute__((aligned(64))) {
 } Contexts[HYP_CPU_COUNT];
 
 _Static_assert(sizeof(HYP_FRAME) == 368, "Entry.S frame layout");
+_Static_assert(
+    sizeof(HYP_HOOK) == 1 << HOOK_SHIFT &&
+        __builtin_offsetof(HYP_HOOK, Handler) == HOOK_HANDLER,
+    "Entry.S hook layout");
 _Static_assert(
     __builtin_offsetof(HYP_FRAME, Event) == 352, "Entry.S event offset");
 _Static_assert(sizeof(HYP_CPU_LOG) == 256, "Diagnostic log layout");
@@ -456,6 +461,66 @@ Displace:
   return 1;
 }
 
+static HYP_HOOK *CachedHooks(HYP_U32 Cpu)
+{
+  return (HYP_HOOK *)(HypStacks[Cpu] + CPU_STACK_SIZE - HOOK_AREA_SIZE);
+}
+
+/**
+  Drop this CPU's cached hooks before its vector table changes.
+**/
+static void ForgetHooks(HYP_U32 Cpu)
+{
+  HYP_U32 Slot;
+
+  for (Slot = 0; Slot < VECTOR_SYNC_COUNT; Slot++)
+    CachedHooks(Cpu)[Slot].Elr = 0;
+}
+
+/**
+  Let Entry.S finish later traps from a hook just verified as live.
+
+  The displaced instruction is decoded once. Rebinding a page allocates new HVC
+  immediates, so an entry for replaced instruction bytes can no longer match.
+**/
+static void CacheHook(HYP_FRAME *Frame, HYP_U32 Cpu, const HYP_PATCH *Patch)
+{
+  HYP_HOOK *Hook    = &CachedHooks(Cpu)[Patch->Slot];
+  HYP_U32   Word    = Patch->Word;
+  HYP_U64   Operand = 0;
+  HYP_FRAME Result;
+
+  if (Hook->Elr == Frame->Elr && Hook->Esr == Frame->Esr)
+    return;
+
+  Hook->Handler = (HYP_U64)HypHookOther;
+  if (Word == (MRS_SP_EL0_ENCODING | 18))
+    Hook->Handler = (HYP_U64)HypHookReadSp0X18;
+  else if (Word == NOP_ENCODING)
+    Hook->Handler = (HYP_U64)HypHookNop;
+  else if (
+      (Word & BRANCH_MASK) == BRANCH_ENCODING ||
+      (Word & ADD_SUB_SP_MASK) == SUB_SP_ENCODING ||
+      (Word & ADD_SUB_SP_MASK) == ADD_SP_ENCODING) {
+    /* Reuse the general decoder on a zero context to obtain its offset. */
+    Result.Sp1  = 0;
+    Result.Spsr = PSTATE_EL1H;
+    HypDisplace(Word, &Result, 0);
+    if ((Word & BRANCH_MASK) == BRANCH_ENCODING) {
+      Hook->Handler = (HYP_U64)HypHookBranch;
+      Operand       = Result.Elr - INSTRUCTION_SIZE;
+    }
+    else {
+      Hook->Handler = (HYP_U64)HypHookAddSp;
+      Operand       = Result.Sp1;
+    }
+  }
+
+  Hook->Operand = Operand;
+  Hook->Esr     = Frame->Esr;
+  Hook->Elr     = Frame->Elr;
+}
+
 /**
   Handle a trap from this CPU's own live vector table without the global lock.
 
@@ -479,6 +544,8 @@ static HYP_U64 HandleCurrentVector(HYP_FRAME *Frame, HYP_U32 Cpu)
   if ((Patch->Word & STP_PREINDEX_SP_MASK) == STP_PREINDEX_SP_ENCODING ||
       (Patch->Word & STP_OFFSET_MASK) == STP_OFFSET_ENCODING)
     return 0;
+
+  CacheHook(Frame, Cpu, Patch);
 
   return HandleVector(Frame, Patch);
 }
@@ -513,6 +580,7 @@ static void EnableInterception(HYP_FRAME *Frame, volatile HYP_CPU_LOG *Log)
   WRITE_SYS(hcr_el2, READ_SYS(hcr_el2) | HCR_VM | HCR_TID3 | HCR_TSC);
   __asm__ volatile("isb" ::: "memory");
 
+  ForgetHooks(CpuIndex());
   HypForgetVectors(CpuIndex());
   if (HypTranslate(READ_SYS(vbar_el1), HypAccessKernel, &VbarPa) == HypOk) {
     Status = HypHookVectors(CpuIndex(), READ_SYS(vbar_el1));
@@ -737,6 +805,7 @@ static HYP_U64 HandleHvc(HYP_FRAME *Frame)
   if (Patch->Kind != HypPatchVbarWrite)
     return HandleVector(Frame, Patch);
 
+  ForgetHooks(CpuIndex());
   VectorBase = HypReadRegister(Frame, Patch->Word & REGISTER_MASK);
   Status     = HypHookVectors(CpuIndex(), VectorBase);
   if (Status != HypOk)

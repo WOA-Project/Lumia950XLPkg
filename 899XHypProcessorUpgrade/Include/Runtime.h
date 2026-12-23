@@ -14,6 +14,22 @@
 /* Match Entry.S: four CPU slots per cluster and a 16 KiB stack per slot. */
 #define CPUS_PER_CLUSTER SOC899X_CPUS_PER_CLUSTER
 #define CPU_STACK_SIZE (1U << SOC899X_CPU_STACK_SHIFT)
+
+/* A live vector hook completed in Entry.S; layout matches HOOK_* in Entry.h. */
+typedef struct {
+  HYP_U64 Elr;
+  HYP_U64 Esr;
+  HYP_U64 Handler;
+  HYP_U64 Operand;
+} HYP_HOOK;
+
+/* Entry.S continuations for cached hooks; addresses only, never C-callable. */
+extern const HYP_U8 HypHookReadSp0X18[];
+extern const HYP_U8 HypHookNop[];
+extern const HYP_U8 HypHookAddSp[];
+extern const HYP_U8 HypHookBranch[];
+extern const HYP_U8 HypHookOther[];
+
 #define VECTOR_STORE_ALIGNMENT (2 * sizeof(HYP_U64))
 
 /* Diagnostic stop, not a bypass: an instruction/page pair is not progressing.

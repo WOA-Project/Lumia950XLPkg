@@ -14,33 +14,11 @@ static HYP_U64 HypStorePages[PAGE_TABLE_ENTRIES]
 HYP_U64 HypStage2[PAGE_TABLE_ENTRIES] __attribute__((aligned(HYP_PAGE_SIZE)));
 static HYP_U64 HypStage2L2[ROOT_ENTRY_COUNT][PAGE_TABLE_ENTRIES]
     __attribute__((aligned(HYP_PAGE_SIZE)));
-static HYP_U64 HypStage2L3[LEAF_TABLE_COUNT][PAGE_TABLE_ENTRIES]
+HYP_U64 HypStage2L3[LEAF_TABLE_COUNT][PAGE_TABLE_ENTRIES]
     __attribute__((aligned(HYP_PAGE_SIZE)));
 
 static const HYP_PHYSICAL_REGION PhysicalRegions[] = {
     SOC899X_DEVICE_MEMORY_REGIONS(HYP_MEMORY_REGION)};
-
-/**
-  Find the map-derived policy, excluding permanent firmware holes.
-**/
-static int MemoryPolicy(HYP_U64 Pa)
-{
-  HYP_U32 First = 0;
-  HYP_U32 Limit = sizeof(PhysicalRegions) / sizeof(PhysicalRegions[0]);
-  HYP_U32 Index;
-
-  while (First < Limit) {
-    Index = First + (Limit - First) / 2;
-    if (Pa < PhysicalRegions[Index].Base)
-      Limit = Index;
-    else if (Pa - PhysicalRegions[Index].Base >= PhysicalRegions[Index].Length)
-      First = Index + 1;
-    else
-      return PhysicalRegions[Index].Policy;
-  }
-
-  return MemoryNever;
-}
 
 /**
   Build the private EL2 and guest stage-2 tables in the zeroed payload region.
@@ -87,6 +65,16 @@ void HypInitializeMemory(void)
 
     HypStage2L3[Index >> PAGE_TABLE_INDEX_BITS][Index & TABLE_INDEX_MASK] =
         Attributes;
+  }
+
+  /* Region bounds are page-aligned; the builder rejects any other map. */
+  for (Group = 0; Group < sizeof(PhysicalRegions) / sizeof(PhysicalRegions[0]);
+       Group++) {
+    for (Pa = PhysicalRegions[Group].Base;
+         Pa < PhysicalRegions[Group].Base + PhysicalRegions[Group].Length;
+         Pa += HYP_PAGE_SIZE)
+      ((HYP_U64 *)HypStage2L3)[Pa >> PAGE_SHIFT] |=
+          S2_SOFTWARE_POLICY(PhysicalRegions[Group].Policy);
   }
 }
 
@@ -203,10 +191,7 @@ void HypUnmapReadAlias(void)
 **/
 static HYP_U64 *Stage2Pte(HYP_U64 Pa)
 {
-  HYP_U64 TableIndex = Pa >> LEVEL2_SHIFT;
-  HYP_U64 PageIndex  = (Pa >> PAGE_SHIFT) & TABLE_INDEX_MASK;
-
-  return &HypStage2L3[TableIndex][PageIndex];
+  return &((HYP_U64 *)HypStage2L3)[Pa >> PAGE_SHIFT];
 }
 
 /**
@@ -214,7 +199,9 @@ static HYP_U64 *Stage2Pte(HYP_U64 Pa)
 **/
 void HypSetPageAccess(HYP_U64 Page, HYP_U64 Permissions)
 {
-  *Stage2Pte(Page) = Page | S2_NORMAL_PAGE | Permissions;
+  HYP_U64 *Pte = Stage2Pte(Page);
+
+  *Pte = (*Pte & S2_SOFTWARE_MASK) | Page | S2_NORMAL_PAGE | Permissions;
   HypInvalidateStage2();
 }
 
@@ -223,7 +210,9 @@ void HypSetPageAccess(HYP_U64 Page, HYP_U64 Permissions)
 **/
 void HypGrantPageAccess(HYP_U64 Page, HYP_U64 Permissions)
 {
-  *(volatile HYP_U64 *)Stage2Pte(Page) = Page | S2_NORMAL_PAGE | Permissions;
+  volatile HYP_U64 *Pte = Stage2Pte(Page);
+
+  *Pte = (*Pte & S2_SOFTWARE_MASK) | Page | S2_NORMAL_PAGE | Permissions;
   HypInvalidateStage2Local();
 }
 
@@ -285,8 +274,10 @@ int HypTranslate(HYP_U64 Va, HYP_U32 Access, HYP_U64 *Pa)
   if (Status != HypOk)
     return Status;
 
-  Policy = MemoryPolicy(*Pa);
-  if (*Pa >= IPA_LIMIT || Policy == MemoryNever)
+  if (*Pa >= IPA_LIMIT)
+    return HypNotRam;
+  Policy = S2_POLICY(*(volatile HYP_U64 *)Stage2Pte(*Pa));
+  if (Policy == MemoryNever)
     return HypNotRam;
 
   Par = READ_SYS(par_el1);

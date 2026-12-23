@@ -89,6 +89,20 @@ typedef struct {
 #define HYP_MEMORY_REGION(Name, Base, Size, Policy)                            \
   HYP_REGION_##Policy(Base, Size)
 
+/* Stage-2 bits 58:55 are ignored by hardware: cache each page's policy there so
+   eligibility needs no region search. RAM and reclaimed RAM share one flag. */
+#define S2_SOFTWARE_SHIFT 55
+#define S2_SOFTWARE_MASK (7ULL << S2_SOFTWARE_SHIFT)
+#define S2_SOFTWARE_RAM (4ULL << S2_SOFTWARE_SHIFT)
+#define S2_SOFTWARE_POLICY(Policy)                                             \
+  (((HYP_U64)(Policy) << S2_SOFTWARE_SHIFT) |                                  \
+   ((Policy) == MemoryRam || (Policy) == MemoryReclaimed ? S2_SOFTWARE_RAM     \
+                                                         : 0))
+#define S2_POLICY(Pte) ((int)(((Pte) >> S2_SOFTWARE_SHIFT) & 3))
+
+/* Leaf descriptors are contiguous and indexed directly by page number. */
+extern HYP_U64 HypStage2L3[LEAF_TABLE_COUNT][PAGE_TABLE_ENTRIES];
+
 /* Assembly-visible translation-table roots. */
 extern HYP_U64 HypStage1[PAGE_TABLE_ENTRIES];
 extern HYP_U64 HypStage2[PAGE_TABLE_ENTRIES];

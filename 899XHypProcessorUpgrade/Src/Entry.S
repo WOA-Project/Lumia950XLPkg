@@ -197,7 +197,8 @@ HypEntry:
   b.hs HypFatal
   ldr x1, =HypStacks
   add x1, x1, x0, lsl #CPU_STACK_SHIFT
-  add sp, x1, #CPU_STACK_PAGES, lsl #12
+  add x1, x1, #CPU_STACK_PAGES, lsl #12
+  sub sp, x1, #HOOK_AREA_SIZE
 
   mov x0, x19
   bl HypDispatch
@@ -330,7 +331,10 @@ HypEntry:
   save_pair x28, x29, 224
   str x30, [sp, #FRAME_X30]
   str x0, [sp, #FRAME_EVENT]
+  mrs x0, par_el1
+  str x0, [sp, #FRAME_PAR]
 
+.Lresident_state:
   mrs x0, sp_el0
   mrs x1, sp_el1
   stp x0, x1, [sp, #FRAME_SP0]
@@ -342,8 +346,6 @@ HypEntry:
   stp x0, x1, [sp, #FRAME_ESR]
   mrs x0, hpfar_el2
   str x0, [sp, #FRAME_HPFAR]
-  mrs x0, par_el1
-  str x0, [sp, #FRAME_PAR]
 
   mov x0, sp
   bl HypDispatch
@@ -384,6 +386,101 @@ HypEntry:
 
 .ltorg
 
+/**
+  Finish a cached hook whose EL1 exception is not an undefined instruction.
+
+  Entered from the vector with x0-x3 saved, x1 holding the cached operand and
+  ELR_EL2 already addressing the instruction after the hook. Nothing else is
+  saved, so handlers may only use x0-x3 besides their architectural result.
+**/
+.global HypHookReadSp0X18, HypHookNop, HypHookAddSp, HypHookBranch, HypHookOther
+HypHookReadSp0X18:
+  mrs x18, sp_el0
+HypHookNop:
+  ldp x2, x3, [sp, #16]
+  ldp x0, x1, [sp], #FRAME_SIZE
+  eret
+
+HypHookAddSp:
+  /* A vector entry uses SP_EL1; let the general path handle SPSel=0. */
+  mrs x0, spsr_el2
+  tbz x0, #0, HypHookOther
+  mrs x0, sp_el1
+  add x0, x0, x1
+  msr sp_el1, x0
+  b HypHookNop
+
+HypHookBranch:
+  mrs x0, elr_el2
+  add x0, x0, x1
+  msr elr_el2, x0
+  b HypHookNop
+
+/**
+  Use the general path; x2/x3 must be live again before the full save.
+**/
+HypHookOther:
+  ldp x2, x3, [sp, #16]
+  mov x0, #EVENT_SYNC64
+  b .Lresident_entry
+
+/**
+  Try direct emulation with only integer registers and PAR saved.
+**/
+.Lresident_undefined:
+  save_pair x4, x5, 32
+  save_pair x6, x7, 48
+  save_pair x8, x9, 64
+  save_pair x10, x11, 80
+  save_pair x12, x13, 96
+  save_pair x14, x15, 112
+  save_pair x16, x17, 128
+  save_pair x18, x19, 144
+  save_pair x20, x21, 160
+  save_pair x22, x23, 176
+  save_pair x24, x25, 192
+  save_pair x26, x27, 208
+  save_pair x28, x29, 224
+  str x30, [sp, #FRAME_X30]
+  mrs x0, par_el1
+  str x0, [sp, #FRAME_PAR]
+  mov x0, sp
+  bl HypEmulateCurrent
+  cbz x0, 1f
+  ldr x0, [sp, #FRAME_PAR]
+  msr par_el1, x0
+  load_registers
+  ldp x0, x1, [sp], #FRAME_SIZE
+  eret
+1:
+  str xzr, [sp, #FRAME_EVENT]
+  b .Lresident_state
+
+/**
+  Recognize this CPU's live hook from its return PC and unique HVC immediate.
+**/
+.macro hooked_vector
+0:
+  sub sp, sp, #FRAME_SIZE
+  stp x0, x1, [sp]
+  stp x2, x3, [sp, #16]
+  mrs x0, elr_el2
+  ubfx x1, x0, #9, #2
+  add x2, sp, #(FRAME_SIZE + RESIDENT_SIZE)
+  add x2, x2, x1, lsl #HOOK_SHIFT
+  ldp x1, x3, [x2, #HOOK_ELR]
+  cmp x0, x1
+  mrs x0, esr_el2
+  ccmp x0, x3, #0, eq
+  b.ne HypHookOther
+  mrs x0, esr_el1
+  lsr x0, x0, #26
+  cbz x0, .Lresident_undefined
+  ldp x3, x1, [x2, #HOOK_HANDLER]
+  br x3
+  .space 128 - (. - 0b)
+.endm
+
 .macro resident_vector event
   sub sp, sp, #FRAME_SIZE
   stp x0, x1, [sp]
@@ -406,7 +503,7 @@ HypVectors:
   /* Current EL, SP_EL0 and SP_EL2. */
   fatal_vectors 8
   /* Lower EL, AArch64: synchronous, then IRQ/FIQ/SError. */
-  resident_vector EVENT_SYNC64
+  hooked_vector
   fatal_vectors 3
   /* Lower EL, AArch32. */
   resident_vector EVENT_SYNC32
@@ -439,7 +536,8 @@ HypFatal:
   b.hs 1f
   ldr x1, =HypStacks
   add x1, x1, x0, lsl #CPU_STACK_SHIFT
-  add sp, x1, #CPU_STACK_PAGES, lsl #12
+  add x1, x1, #CPU_STACK_PAGES, lsl #12
+  sub sp, x1, #HOOK_AREA_SIZE
 #if HYP_DIAGNOSTICS
   bl HypReportFatal
 #endif

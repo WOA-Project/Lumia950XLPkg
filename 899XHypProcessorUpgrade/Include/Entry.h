@@ -22,6 +22,15 @@
 #define RESIDENT_SP 40
 #define RESIDENT_SIZE 48
 
+/* Above it, one cached vector hook per synchronous slot, indexed by the vector
+   PC. They persist while other paths use the stack below them. */
+#define HOOK_ELR 0
+#define HOOK_ESR 8
+#define HOOK_HANDLER 16
+#define HOOK_OPERAND 24
+#define HOOK_SHIFT 5
+#define HOOK_AREA_SIZE (4 << HOOK_SHIFT)
+
 /* HCR_EL2.FMO/IMO/AMO: asynchronous exceptions routed to stock HYP vectors. */
 #define HCR_ASYNC_ROUTING 0x38
 

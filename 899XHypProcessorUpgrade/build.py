@@ -44,6 +44,7 @@ FLAGS = [
     "-march=armv8-a",
     "-mgeneral-regs-only",
     "-mstrict-align",
+    "-mno-outline-atomics",
     "-mfix-cortex-a53-835769",
     "-ffreestanding",
     "-fno-builtin",
@@ -182,9 +183,9 @@ def memory_configuration(regions, full_regions):
             region.resource == "EFI_RESOURCE_MEMORY_MAPPED_IO" and
             region.attributes == "ARM_MEMORY_REGION_ATTRIBUTE_NONSECURE_DEVICE"
         ):
-            if (region.base | region.size) & 0xFFF:
-                raise ValueError(f"{region.name}: Device region must be page-aligned")
             policy = "Device"
+        if policy != "Never" and (region.base | region.size) & 0xFFF:
+            raise ValueError(f"{region.name}: eligible region must be page-aligned")
         if region == arena:
             entries.append(("899X HYP Upgrade", arena.base, size, "Never"))
             entries.append((arena.name, arena.base + size, arena.size - size, "Ram"))
@@ -344,6 +345,7 @@ def main():
             "Memory.c",
             "Patches.c",
             "Features.c",
+            "FastPath.c",
             "Runtime.c",
             "Store.c",
             *(["Diagnostics.c"] if args.diagnostics else []),
