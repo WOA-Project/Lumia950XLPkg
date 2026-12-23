@@ -30,4 +30,6 @@ chmod +x edk2/rundbbuild.sh
 
 # Build EDK2 Tools
 cd edk2
-make -C BaseTools
+# This EDK2 revision predates C23, the default since GCC 15, so ask for C17.
+export PYTHON_COMMAND=python3
+make -C BaseTools BUILD_CC="gcc -std=gnu17"

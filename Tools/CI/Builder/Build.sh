@@ -9,6 +9,8 @@
 export GCC5_AARCH64_PREFIX=/opt/gcc-linaro-7.2.1-2017.11-x86_64_aarch64-elf/bin/aarch64-elf-
 # Export BUILDALL flags
 export BUILDALL=1
+# Not every distribution provides an unversioned "python"
+export PYTHON_COMMAND=python3
 
 # Go to EDK2 workspace
 cd ..
